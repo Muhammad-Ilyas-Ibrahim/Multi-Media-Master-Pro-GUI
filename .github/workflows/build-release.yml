@@ -31,7 +31,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ windows-latest, macos-14, ubuntu-22.04 ]
+        # macos-latest = newest Apple Silicon image; pinned versions (e.g. macos-14)
+        # get retired by GitHub and then fail with "configuration ... is not supported".
+        os: [ windows-latest, macos-latest, ubuntu-22.04 ]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,8 +77,8 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, platform: windows-x64 }
-          - { os: macos-14,       platform: macos-arm64 }    # Apple Silicon
-          - { os: macos-15-intel, platform: macos-x64 }      # Intel Macs
+          - { os: macos-latest,   platform: macos-arm64 }    # Apple Silicon (tracks newest image)
+          - { os: macos-26-intel, platform: macos-x64 }      # Intel Macs (newest Intel image)
           - { os: ubuntu-22.04,   platform: linux-x64 }      # glibc 2.35: runs on most current distros
     steps:
       - uses: actions/checkout@v4
