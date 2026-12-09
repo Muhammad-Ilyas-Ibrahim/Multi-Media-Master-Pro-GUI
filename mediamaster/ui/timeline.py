@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import QWidget, QMenu
 from PyQt5.QtCore import Qt, pyqtSignal, QRectF, QRect, QTimer
 from PyQt5.QtGui import QPainter, QColor, QPen, QPixmap, QPainterPath, QFont
 
-from .theme import THEMES
+from .theme import THEMES, mono_family
 from ..core import config
 from ..core import media
 
@@ -158,9 +158,6 @@ class TrimTimeline(QWidget):
 
     def duration(self):
         return self._dur
-
-    def selection_ms(self):
-        return max(0, self._end - self._start)
 
     # ------------------------------------------------------------ backdrop #
     def set_media(self, path, info=None):
@@ -414,7 +411,7 @@ class TrimTimeline(QWidget):
         step = self._pick_step()
         font = QFont(p.font())
         font.setPointSizeF(7.5)
-        font.setFamily('Consolas')
+        font.setFamily(mono_family())
         p.setFont(font)
 
         first = (self._view_start // step) * step
@@ -594,7 +591,7 @@ class TrimTimeline(QWidget):
         label = config.fmt_ms(self._x_to_ms(x))
         font = QFont(p.font())
         font.setPointSizeF(7.5)
-        font.setFamily('Consolas')
+        font.setFamily(mono_family())
         p.setFont(font)
         w = p.fontMetrics().horizontalAdvance(label) + 10
         bx = min(max(x + 6, track.left() + 2), track.right() - w - 2)

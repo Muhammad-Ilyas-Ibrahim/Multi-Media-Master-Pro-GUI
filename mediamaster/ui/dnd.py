@@ -75,22 +75,6 @@ def paths_from(mime):
     return out
 
 
-def filter_paths(paths, kinds):
-    """Keep only the paths whose kind is in `kinds` (a set of kind names)."""
-    return [p for p in paths if kind_of(p) in kinds]
-
-
-def matches_filter(path, file_filter):
-    """True when `path`'s extension appears in a Qt file-dialog filter string.
-
-    Used so a drop is only accepted where the matching Browse dialog would
-    have accepted it too. Filters without a concrete pattern accept anything.
-    """
-    if not file_filter or '*.*' in file_filter:
-        return True
-    return ('*.' + ext_of(path)) in file_filter.lower()
-
-
 class DropTarget:
     """Mixin that wires a QWidget up as a drop target.
 

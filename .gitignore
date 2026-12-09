@@ -25,3 +25,9 @@ output_dir.txt
 Thumbs.db
 .vscode/
 .idea/
+
+# Build-time artefacts
+mediamaster/_version.py
+vendor/
+*.AppImage
+*.dmg

@@ -26,7 +26,7 @@ from PyQt5.QtGui import QImage
 from . import config
 
 try:
-    from PyQt5.QtMultimedia import QAudioOutput, QAudioFormat, QAudioDeviceInfo, QAudio
+    from PyQt5.QtMultimedia import QAudioOutput, QAudioFormat, QAudioDeviceInfo
     HAS_AUDIO = True
 except Exception:                                   # pragma: no cover
     HAS_AUDIO = False

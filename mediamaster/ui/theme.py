@@ -8,6 +8,7 @@ Windows display scale.
 """
 
 import os
+import sys
 import tempfile
 
 THEMES = {
@@ -63,7 +64,48 @@ THEMES = {
     },
 }
 
-MONO = "'Cascadia Mono', 'Consolas', monospace"
+# Native fonts per platform, first installed one wins (see ui_family/mono_family).
+_UI_FONTS = {
+    'win32': ('Segoe UI', 'Tahoma', 'Arial'),
+    'darwin': ('.AppleSystemUIFont', 'SF Pro Text', 'Helvetica Neue', 'Helvetica'),
+    'linux': ('Inter', 'Noto Sans', 'Ubuntu', 'Cantarell', 'DejaVu Sans', 'Liberation Sans'),
+}
+_MONO_FONTS = {
+    'win32': ('Cascadia Mono', 'Consolas', 'Courier New'),
+    'darwin': ('SF Mono', 'Menlo', 'Monaco'),
+    'linux': ('JetBrains Mono', 'Noto Sans Mono', 'Ubuntu Mono', 'DejaVu Sans Mono',
+              'Liberation Mono'),
+}
+
+
+def _platform():
+    return 'darwin' if sys.platform == 'darwin' else ('win32' if os.name == 'nt' else 'linux')
+
+
+def _first_installed(candidates, fallback):
+    try:
+        from PyQt5.QtGui import QFontDatabase
+        installed = set(QFontDatabase().families())
+    except Exception:
+        installed = set()
+    for family in candidates:
+        if family in installed:
+            return family
+    return fallback
+
+
+def ui_family():
+    """The platform's UI font (Segoe UI, San Francisco, Noto Sans, ...)."""
+    from PyQt5.QtGui import QFontDatabase
+    return _first_installed(_UI_FONTS[_platform()],
+                            QFontDatabase.systemFont(QFontDatabase.GeneralFont).family())
+
+
+def mono_family():
+    """The platform's monospaced font, for timecodes and the log."""
+    from PyQt5.QtGui import QFontDatabase
+    return _first_installed(_MONO_FONTS[_platform()],
+                            QFontDatabase.systemFont(QFontDatabase.FixedFont).family())
 
 
 _GLYPHS = {
@@ -95,10 +137,11 @@ def _glyph_file(name, color):
 
 
 def build_qss(p):
-    p = dict(p, mono=MONO, chevron=_glyph_file('chevron', p['subtext']),
+    p = dict(p, ui_font=f"'{ui_family()}'", mono=f"'{mono_family()}'",
+             chevron=_glyph_file('chevron', p['subtext']),
              check=_glyph_file('check', p['accent_text']))
     return """
-* { font-family: 'Segoe UI', system-ui, sans-serif; }
+* { font-family: %(ui_font)s; }
 QWidget { color: %(text)s; font-size: 13px; }
 QMainWindow, QWidget#root, QWidget#mainColumn { background: %(window)s; }
 QToolTip {
@@ -286,6 +329,7 @@ QLabel#status { color: %(subtext)s; font-size: 12px; }
 QLabel#status[state="busy"] { color: %(text)s; }
 QLabel#status[state="ok"] { color: %(success)s; }
 QLabel#status[state="error"] { color: %(danger)s; }
+QLabel#statusMeta { color: %(subtext)s; font-size: 12px; min-width: 70px; }
 QPushButton#statusBtn {
     background: transparent; border: none; border-radius: 3px; color: %(subtext)s;
     padding: 2px 8px; font-size: 12px;

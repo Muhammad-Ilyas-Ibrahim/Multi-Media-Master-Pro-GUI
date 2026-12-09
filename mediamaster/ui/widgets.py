@@ -4,12 +4,14 @@ import os
 
 from PyQt5.QtWidgets import (
     QWidget, QLabel, QPushButton, QLineEdit, QHBoxLayout, QVBoxLayout, QFrame,
-    QButtonGroup, QFileDialog, QSizePolicy, QLayout, QSpacerItem, QFormLayout
+    QButtonGroup, QFileDialog, QSizePolicy, QLayout, QSpacerItem, QFormLayout, QWidgetItem
 )
-from PyQt5.QtCore import Qt, QSize, QRect, QPoint, pyqtSignal, QTimer
-from PyQt5.QtGui import QFont, QFontMetrics
+from PyQt5.QtCore import (Qt, QSize, QRect, QRectF, QPoint, pyqtSignal, QTimer,
+                          QElapsedTimer, QVariantAnimation, QEasingCurve)
+from PyQt5.QtGui import QFont, QFontMetrics, QPainter, QColor, QPen, QPainterPath
 
 from . import dnd
+from .theme import mono_family
 from . import icons
 from ..core import config
 from ..core import media
@@ -37,6 +39,11 @@ class FlowLayout(QLayout):
 
     def addStretch(self):
         self.addItem(QSpacerItem(0, 0, QSizePolicy.Expanding, QSizePolicy.Minimum))
+
+    def insertWidget(self, index, widget):
+        self.addChildWidget(widget)
+        self._items.insert(index, QWidgetItem(widget))
+        self.invalidate()
 
     def count(self):
         return len(self._items)
@@ -360,9 +367,6 @@ class SourceField(dnd.DropTarget, QFrame):
             self._refresh()
             self.pathChanged.emit("")
 
-    def accepted_kinds(self):
-        return {'dir'} if self.mode == 'dir' else set(self.kinds)
-
     # -- drop policy ------------------------------------------------------ #
     def usable_drop(self, paths):
         """The first dropped path this field can use, or None."""
@@ -619,6 +623,9 @@ class LevelSelector(SegmentedControl):
         'image': {1: "High quality, modest savings",
                   2: "Good quality, much smaller (recommended)",
                   3: "Smallest files, visible artefacts"},
+        'audio': {1: "≈ MP3 192 kb/s · transparent for most music",
+                  2: "≈ MP3 128 kb/s · good for music, great for speech (recommended)",
+                  3: "≈ MP3 96 kb/s · smallest; fine for voice, noticeable on music"},
     }
 
     def __init__(self, kind='video', parent=None):
@@ -649,7 +656,7 @@ class TimecodeEdit(QLineEdit):
         self._max_ms = 0
         self.step_ms = step_ms
         self.setAlignment(Qt.AlignCenter)
-        mono = QFont("Consolas")
+        mono = QFont(mono_family())
         mono.setStyleHint(QFont.Monospace)
         mono.setPixelSize(13)
         self.setFont(mono)
@@ -714,3 +721,151 @@ class TimecodeEdit(QLineEdit):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+# ------------------------------------------------------------- task progress #
+class TaskProgress(QWidget):
+    """A progress bar that says how far along a task is, and how long is left.
+
+    * The percentage is drawn inside the bar, in two colours so it stays
+      readable over both the filled and the empty part.
+    * Time remaining is estimated from the elapsed time once there is enough
+      progress to make the estimate meaningful.
+    * `attention()` makes the bar glow for a moment so a just-started task is
+      easy to find.
+    """
+
+    HEIGHT = 18
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(self.HEIGHT + 8)       # room for the glow
+        self.setMinimumWidth(120)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self._value = 0.0
+        self._shown = 0.0                          # animated value
+        self._glow = 0.0
+        self._clock = QElapsedTimer()
+        self._eta_text = ""
+        self._busy_text = ""
+
+        self._ease = QVariantAnimation(self)       # smooth the fill between updates
+        self._ease.setDuration(220)
+        self._ease.setEasingCurve(QEasingCurve.OutCubic)
+        self._ease.valueChanged.connect(self._on_ease)
+
+        self._pulse = QVariantAnimation(self)      # the "look here" glow
+        self._pulse.setDuration(1800)
+        self._pulse.setStartValue(0.0)
+        self._pulse.setKeyValueAt(0.17, 1.0)
+        self._pulse.setKeyValueAt(0.34, 0.2)
+        self._pulse.setKeyValueAt(0.5, 1.0)
+        self._pulse.setKeyValueAt(0.67, 0.2)
+        self._pulse.setKeyValueAt(0.84, 1.0)
+        self._pulse.setEndValue(0.0)
+        self._pulse.valueChanged.connect(self._on_glow)
+
+    def sizeHint(self):
+        return QSize(260, self.HEIGHT + 8)
+
+    # -- api -------------------------------------------------------------- #
+    def start(self):
+        self._value = self._shown = 0.0
+        self._eta_text = ""
+        self._clock.start()
+        self.update()
+
+    def attention(self):
+        self._pulse.stop()
+        self._pulse.start()
+
+    def setValue(self, value):
+        value = max(0.0, min(100.0, float(value)))
+        if value < self._value:                    # a retry restarted the range
+            self._clock.start()
+        self._value = value
+        self._update_eta()
+        self._ease.stop()
+        self._ease.setStartValue(self._shown)
+        self._ease.setEndValue(value)
+        self._ease.start()
+
+    def value(self):
+        return self._value
+
+    def eta_text(self):
+        return self._eta_text
+
+    # -- internals -------------------------------------------------------- #
+    def _on_ease(self, v):
+        self._shown = float(v)
+        self.update()
+
+    def _on_glow(self, v):
+        self._glow = float(v)
+        self.update()
+
+    def _update_eta(self):
+        if not self._clock.isValid() or self._value >= 100:
+            self._eta_text = ""
+            return
+        elapsed = self._clock.elapsed() / 1000.0
+        if self._value < 3 or elapsed < 2:
+            self._eta_text = ""
+            return
+        left = elapsed * (100.0 - self._value) / self._value
+        if left < 1:
+            self._eta_text = "almost done"
+        elif left < 60:
+            self._eta_text = f"{int(left) + 1}s left"
+        elif left < 3600:
+            self._eta_text = f"{int(left // 60)}m {int(left % 60):02d}s left"
+        else:
+            self._eta_text = f"{int(left // 3600)}h {int(left % 3600 // 60):02d}m left"
+
+    def paintEvent(self, _e):
+        pal = icons.palette()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        bar = QRectF(4, (self.height() - self.HEIGHT) / 2, self.width() - 8, self.HEIGHT)
+        radius = self.HEIGHT / 2
+
+        if self._glow > 0.01:
+            accent = QColor(pal['accent'])
+            for i, spread in enumerate((4.0, 2.8, 1.6)):
+                c = QColor(accent)
+                c.setAlphaF(min(1.0, self._glow * (0.30 + 0.22 * i)))
+                p.setPen(Qt.NoPen)
+                p.setBrush(c)
+                p.drawRoundedRect(bar.adjusted(-spread, -spread, spread, spread),
+                                  radius + spread, radius + spread)
+
+        track = QPainterPath()
+        track.addRoundedRect(bar, radius, radius)
+        p.setPen(QPen(QColor(pal['border_strong']), 1))
+        p.setBrush(QColor(pal['track']))
+        p.drawPath(track)
+
+        fill_w = bar.width() * self._shown / 100.0
+        fill = QRectF(bar.left(), bar.top(), fill_w, bar.height())
+        if fill_w > 0.5:
+            p.save()
+            p.setClipPath(track)
+            p.fillRect(fill, QColor(pal['accent']))
+            p.restore()
+
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        font.setWeight(QFont.DemiBold)
+        p.setFont(font)
+        text = f"{int(self._shown)}%"
+        # Text over the empty part, then the same text clipped to the fill.
+        p.setPen(QColor(pal['text']))
+        p.drawText(bar, Qt.AlignCenter, text)
+        if fill_w > 0.5:
+            p.save()
+            p.setClipRect(fill)
+            p.setPen(QColor(pal['accent_text']))
+            p.drawText(bar, Qt.AlignCenter, text)
+            p.restore()
+        p.end()

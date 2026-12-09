@@ -7,6 +7,10 @@ import subprocess
 
 APP_NAME = "Multi-Media-Master-Pro"
 APP_VERSION = "2.0"
+try:                                    # release builds stamp the git tag here
+    from .._version import __version__ as APP_VERSION   # noqa: F811
+except Exception:
+    pass
 
 # Every extension the bundled FFmpeg can read, grouped by what the file holds.
 # Built from FFmpeg's own demuxer list (`ffmpeg -h demuxer=...`), plus the
@@ -127,17 +131,57 @@ def resource_base():
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+FFMPEG_NAME = 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg'
+
+
+def _usable(path):
+    """True if `path` is an ffmpeg binary we can run (fixing a lost +x bit,
+    which happens when a bundle is unzipped by some tools on macOS/Linux)."""
+    if not os.path.isfile(path):
+        return False
+    if os.name != 'nt' and not os.access(path, os.X_OK):
+        try:
+            os.chmod(path, os.stat(path).st_mode | 0o755)
+        except OSError:
+            return False
+    return True
+
+
 def resolve_ffmpeg():
-    """Find ffmpeg: bundled next to the app, in _internal, or on PATH."""
+    """Find ffmpeg, in order:
+        1. $MMMP_FFMPEG (explicit override)
+        2. bundled with the app (PyInstaller dir, _internal, macOS .app paths)
+        3. vendor/ffmpeg/ in a source checkout (scripts/fetch_ffmpeg.py puts it there)
+        4. the system PATH (e.g. Homebrew or a Linux package)
+    The repository's ffmpeg.exe is Windows-only; macOS and Linux use their
+    own static builds, fetched at build time.
+    """
+    override = os.environ.get('MMMP_FFMPEG')
+    if override and _usable(override):
+        return override
     base = resource_base()
-    for c in (os.path.join(base, 'ffmpeg.exe'),
-              os.path.join(base, '_internal', 'ffmpeg.exe'),
-              os.path.join(os.getcwd(), 'ffmpeg.exe'),
-              os.path.join(base, 'ffmpeg')):
-        if os.path.exists(c):
-            return c
+    exe_dir = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else base
+    candidates = [
+        os.path.join(base, FFMPEG_NAME),
+        os.path.join(base, '_internal', FFMPEG_NAME),
+        os.path.join(exe_dir, FFMPEG_NAME),
+        os.path.join(exe_dir, '..', 'Resources', FFMPEG_NAME),    # macOS .app
+        os.path.join(exe_dir, '..', 'Frameworks', FFMPEG_NAME),   # macOS .app
+        os.path.join(base, 'vendor', 'ffmpeg', FFMPEG_NAME),
+        os.path.join(os.getcwd(), FFMPEG_NAME),
+    ]
+    for c in candidates:
+        if _usable(c):
+            return os.path.normpath(c)
     found = shutil.which('ffmpeg')
-    return found if found else 'ffmpeg'
+    if found:
+        return found
+    # Common install locations that may be missing from a GUI app's PATH
+    # (apps launched from Finder don't inherit the shell's PATH).
+    for c in ('/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'):
+        if _usable(c):
+            return c
+    return 'ffmpeg'
 
 
 FFMPEG = resolve_ffmpeg()
@@ -294,27 +338,6 @@ def open_in_explorer(path):
         pass
 
 
-def probe_duration_ms(path):
-    """Read a media file's duration (in milliseconds) using FFmpeg.
-
-    This does not depend on Qt's playback backend, so the trim timeline can
-    always be made usable even when the video preview can't decode the file.
-    """
-    try:
-        proc = subprocess.Popen(
-            [FFMPEG, '-i', path], stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, creationflags=CREATE_NO_WINDOW)
-        err = proc.communicate()[1]
-        for line in err.split('\n'):
-            if 'Duration:' in line:
-                d = line.split('Duration:')[1].split(',')[0].strip()
-                h, m, s = d.split(':')
-                return int((float(h) * 3600 + float(m) * 60 + float(s)) * 1000)
-    except Exception:
-        pass
-    return 0
-
-
 def fmt_ms(ms):
     """Milliseconds -> 'HH:MM:SS.mmm'."""
     total = max(0, int(ms))
@@ -371,8 +394,3 @@ def parse_timecode(text):
         seconds = seconds * 60 + v
     return int(round(seconds * 1000))
 
-
-def hhmmss_to_sec(text):
-    """'HH:MM:SS.mmm' -> float seconds."""
-    ms = parse_timecode(text)
-    return (ms / 1000.0) if ms is not None else 0.0

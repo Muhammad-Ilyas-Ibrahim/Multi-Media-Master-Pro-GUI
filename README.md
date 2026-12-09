@@ -1,7 +1,13 @@
 # Multi-Media-Master-Pro GUI - User Guide
 
+A desktop app for compressing, converting, trimming and recording video, audio and
+images, built on FFmpeg. Runs on Windows, macOS and Linux, with optional GPU encoding.
+
+![Trim & preview: play a clip, mark the part you want on the filmstrip, export it](docs/screenshots/trim-preview.png)
+
 ## 📋 Table of Contents
 - [Overview](#overview)
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [System Requirements](#system-requirements)
 - [Installation](#installation)
@@ -10,18 +16,34 @@
 
 ## Overview
 
-Multi-Media-Master-Pro is a professional, feature-rich GUI application for multimedia processing. Built with PyQt5, it provides an intuitive interface for video compression, image compression, audio extraction, format conversion, and screen recording.
+Multi-Media-Master-Pro is a professional, feature-rich GUI application for multimedia processing. Built with PyQt5, it provides an intuitive interface for video and audio compression, image compression, trimming, format conversion and screen recording. Drop in any file FFmpeg can read, pick a few options, and press one button.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Compress video with the GPU option](docs/screenshots/compress-video.png) | ![Progress bar with percentage and time left](docs/screenshots/progress.png) |
+| **Compress video**: three quality levels, any output format, optional GPU encoding | **Progress**: percentage and time left in the status bar |
+| ![Compress audio in the light theme](docs/screenshots/compress-audio-light.png) | ![Screen recorder with microphone input](docs/screenshots/screen-recorder.png) |
+| **Compress audio** (light theme): MP3, AAC, Opus or Vorbis, optional mono | **Screen recorder**: full-screen capture with an audio input of your choice |
+| ![Settings page](docs/screenshots/settings.png) | ![Trim & preview](docs/screenshots/trim-preview.png) |
+| **Settings**: GPU encoder detection, FFmpeg version, theme | **Trim & preview**: frame-accurate in/out points on a zoomable timeline |
 
 ## Features
 
 ### Core Functionality
-- **Video Compression**: Compress single videos or batch process multiple videos with three compression levels
+- **Video Compression**: Compress single videos or whole folders at three quality levels,
+  on the CPU (x264) or on your GPU (NVIDIA NVENC, AMD AMF, Intel Quick Sync, Apple
+  VideoToolbox, Linux VA-API)
+- **Audio Compression**: Shrink music, voice notes and podcasts (MP3, AAC, Opus, Vorbis),
+  optionally down-mixed to mono; never "compresses" to a higher bit rate than the source
 - **Image Compression**: Compress single images or batch process with quality control
 - **Audio Extraction**: Extract audio from video files in multiple formats (MP3, WAV, AAC, FLAC, OGG)
 - **Audio Conversion**: Convert audio files between different formats
 - **Image Conversion**: Convert images between different formats (JPG, PNG, BMP, GIF, WEBP, TIFF)
-- **Screen Recording**: Record your screen with FFmpeg, optionally with audio from a
-  microphone you pick (any Windows recording input, including "Stereo Mix")
+- **Screen Recording**: Record your screen with FFmpeg on Windows, macOS and Linux (X11),
+  optionally with audio from an input you pick (a microphone; "Stereo Mix" on Windows or
+  a "Monitor" source on Linux for system sound), GPU-encoded when enabled
 - **Trim & Preview**: Play any video or audio file FFmpeg can decode, scrub a zoomable
   filmstrip/waveform timeline, mark in/out points and export the clip, either as a
   lossless fast copy or a frame-exact re-encode, optionally converting the format
@@ -32,7 +54,13 @@ Multi-Media-Master-Pro is a professional, feature-rich GUI application for multi
   - Low: Best quality, larger file size (CRF 20 for video, Quality 95 for images)
   - Medium: Balanced quality and size (CRF 25 for video, Quality 85 for images)
   - High: Maximum compression, smaller file size (CRF 30 for video, Quality 70 for images)
-- **Real-time Progress Tracking**: Visual progress bars and status updates
+- **GPU Acceleration**: The app tests which GPU encoders really work on your machine and
+  asks once whether to use them; toggle it on any video page or in **Settings**. GPU
+  encoding is typically 3-5x faster; files are somewhat larger at the same quality. A GPU
+  encode that fails is redone on the CPU automatically
+- **Progress You Can Read**: The progress bar shows the percentage and the time left,
+  glows when a task starts so it's easy to find, and mirrors progress on the Windows
+  taskbar and in the window title
 - **Operation Cancellation**: Stop long-running tasks at any time
 - **Batch Processing**: Tick "Batch" on Compress, Extract or Convert to process every file in a folder
 - **Format Conversion**: Change file extensions during compression
@@ -46,7 +74,7 @@ Multi-Media-Master-Pro is a professional, feature-rich GUI application for multi
 - **Drag and Drop**: Drop files or folders on a page's source area, or anywhere in the
   window; files the current page can't use open on the page that fits them
 - **Responsive Layout**: The sidebar collapses to an icon rail on narrow windows, control
-  rows wrap, and the UI scales cleanly at 100-200% Windows display scaling
+  rows wrap, and the UI scales cleanly at 100-200% display scaling
 - **Light and Dark Themes**
 
 **Trim & Preview shortcuts**: Space play/pause · I / O set in/out · Left/Right step a
@@ -55,147 +83,130 @@ frame (Shift: one second) · Home/End go to in/out · M mute · +/- zoom · Ctrl
 ## System Requirements
 
 ### Minimum Requirements
-- **Operating System**: Windows 7 or later (64-bit recommended)
-- **RAM**: 2 GB minimum, 4 GB recommended
-- **Storage**: 500 MB free space
-- **FFmpeg**: Must be available (included in distribution or separate installation)
+- **Windows** 10 or 11 (x64)
+- **macOS** 11 Big Sur or later (Apple Silicon or Intel)
+- **Linux** x86_64 with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, ...);
+  screen recording needs an X11 session
+- **RAM**: 4 GB recommended
+- **FFmpeg**: bundled in every download
 
-### Python Requirements (for building from source)
-- **Python**: 3.6 or higher
-- **PyQt5**: 5.15.0 or higher
-- **PyInstaller**: For building executables (optional)
+### Python Requirements (for running or building from source)
+- **Python** 3.9 or newer (CI uses 3.11)
+- Dependencies from `requirements.txt` (PyQt5, qtawesome); `requirements-dev.txt` adds
+  pytest, PyInstaller and Pillow
 
 ## Installation
 
-### Option 1: Using the Installer (Recommended)
+### Option 1: Download a Release (Recommended)
 
-1. Download the latest installer (`MultiMediaMasterPro-GUI-Setup-vX.Y.exe`) from the [Releases page](https://github.com/Muhammad-Ilyas-Ibrahim/Multi-Media-Master-Pro-GUI/releases)
-2. Run the installer and follow the on-screen prompts
-3. Launch **Multi-Media-Master-Pro** from the Start Menu or the desktop shortcut
+Download the package for your system from the
+[Releases page](https://github.com/Muhammad-Ilyas-Ibrahim/Multi-Media-Master-Pro-GUI/releases):
 
-> FFmpeg is bundled with the installer — no separate setup required.
+| Platform | File |
+|---|---|
+| Windows | `MultiMediaMasterPro-X.Y.Z-windows-x64-setup.exe`, or the `-portable.zip` |
+| macOS (Apple Silicon) | `MultiMediaMasterPro-X.Y.Z-macos-arm64.dmg` |
+| macOS (Intel) | `MultiMediaMasterPro-X.Y.Z-macos-x64.dmg` |
+| Linux | `MultiMediaMasterPro-X.Y.Z-linux-x86_64.AppImage`, or the `.tar.gz` |
+
+FFmpeg is bundled in every package.
+
+- **macOS**: drag the app to Applications. It isn't notarized by Apple, so the first
+  time right-click it and choose **Open** (or run
+  `xattr -dr com.apple.quarantine /Applications/MultiMediaMasterPro.app`). Allow Screen
+  Recording / Microphone access when asked if you use the recorder.
+- **Linux**: `chmod +x MultiMediaMasterPro-*.AppImage` and run it.
 
 ### Option 2: Running from Source
 
-1. **Install Python 3.6+** from [python.org](https://www.python.org/downloads/)
+```bash
+git clone https://github.com/Muhammad-Ilyas-Ibrahim/Multi-Media-Master-Pro-GUI.git
+cd Multi-Media-Master-Pro-GUI
+pip install -r requirements.txt
+python scripts/fetch_ffmpeg.py   # macOS / Linux only: downloads FFmpeg to vendor/ffmpeg/
+python main.py
+```
 
-2. **Clone the repository**:
-   ```bash
-   git clone https://github.com/Muhammad-Ilyas-Ibrahim/Multi-Media-Master-Pro-GUI.git
-   cd Multi-Media-Master-Pro-GUI
-   ```
-
-3. **Install Dependencies**:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Install FFmpeg**:
-   - `ffmpeg.exe` is already included in the repository (via Git LFS).
-   - If it is missing, download it from [ffmpeg.org](https://ffmpeg.org/download.html) and place `ffmpeg.exe` in the project root, or add it to your PATH.
-
-5. **Run the Application**:
-   ```bash
-   python main.py
-   ```
+On Windows, `ffmpeg.exe` comes with the repository (Git LFS: run `git lfs pull` if it is
+missing). The repository's `ffmpeg.exe` only runs on Windows; on macOS and Linux
+`scripts/fetch_ffmpeg.py` downloads a static build made for that system (FFmpeg-Builds
+for Linux, ffmpeg.martin-riedl.de for macOS) and checks its published SHA-256. An FFmpeg
+already on your PATH (e.g. Homebrew) works too, and `MMMP_FFMPEG=/path/to/ffmpeg`
+overrides everything.
 
 ## Building from Source
 
-### Prerequisites
-- Python 3.6 or higher
-- PyInstaller (will be installed automatically by build script)
-- icon.ico file (optional, for custom icon)
+```bash
+build.bat            # Windows  -> dist\MultiMediaMasterPro\MultiMediaMasterPro.exe
+./build.sh           # macOS    -> dist/MultiMediaMasterPro.app
+./build.sh           # Linux    -> dist/MultiMediaMasterPro/MultiMediaMasterPro
+```
 
-### Building the Executable
+Both call `scripts/build.py` (`--version X.Y.Z` stamps a version). Check a build with
+`<app> --self-test`: it starts the UI headless, runs the bundled FFmpeg and lists the GPU
+encoders it found.
 
-1. **Using the Build Script (Recommended)**:
-   ```bash
-   build.bat
-   ```
-   This script will:
-   - Check Python installation
-   - Install PyInstaller if needed
-   - Build the executable with icon support
-   - Include ffmpeg.exe in the distribution
+### Tests
 
-2. **Manual Build**:
-   ```bash
-   pip install pyinstaller
-   pyinstaller --name=MultiMediaMasterPro --onedir --windowed --noconsole --icon=icon.ico ^
-       --add-data "ffmpeg.exe;." --collect-all PyQt5 --collect-all qtawesome ^
-       --hidden-import=PyQt5.QtMultimedia --hidden-import=PyQt5.QtMultimediaWidgets main.py
-   ```
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
 
-3. **Output Location**:
-   - The application is built to `dist\MultiMediaMasterPro\` (one-folder build)
-   - `ffmpeg.exe` is bundled into that folder automatically
+### Releases (CI)
+
+`.github/workflows/build-release.yml` runs the tests on Windows, macOS and Linux for every
+push and pull request, builds all four packages, and self-tests each packaged app. Pushing
+a tag publishes them in one GitHub Release with a `SHA256SUMS.txt`:
+
+```bash
+git tag v2.1.0 && git push origin v2.1.0
+```
 
 ## Usage Guide
 
-### Video Compression
+Every page works the same way: drop a file (or click the drop area to browse), adjust the
+settings, and press the blue button. Tick **Batch** at the top of a page to process every
+matching file in a folder instead. Progress, percentage and time left appear in the status
+bar; when the task ends a dialog offers **Open** and **Show in folder**.
 
-1. Navigate to the **"🎥 Video Compression"** tab
-2. Click **"📁 Browse"** to select a video file
-3. Choose compression level:
-   - **Low**: Best quality (CRF 20, Audio 128k)
-   - **Medium**: Balanced (CRF 25, Audio 96k) - *Recommended*
-   - **High**: Maximum compression (CRF 30, Audio 64k)
-4. (Optional) Check **"Change file extension"** to convert format
-5. Click **"🚀 Compress Video"**
-6. Monitor progress in the progress bar
-7. Results show original size, compressed size, and reduction percentage
+### Compress Video
 
-### Batch Video Compression
+1. Open **Compress video** and drop a video (tick **Batch** for a whole folder)
+2. Choose a level: **Light** (CRF 20), **Balanced** (CRF 25, recommended) or **Strong** (CRF 30)
+3. Optionally pick an output format, and tick **Use GPU acceleration** for a faster encode
+4. Press **Compress**. Single files are saved next to the original as `name_compressed.ext`;
+   batches go to `<folder>_compressed` with a `compression_data.csv` report
 
-1. Go to **"📂 Batch Video Compression"** tab
-2. Select a directory containing video files
-3. Choose compression level and format options
-4. Click **"🚀 Compress All Videos"**
-5. Compressed files will be saved in a `_compressed` subdirectory
-6. A CSV report (`compression_data.csv`) will be generated with statistics
+### Compress Audio
 
-### Image Compression
+1. Open **Compress audio** and drop an audio file (or a video, to keep only its sound)
+2. Choose a level (about 192, 128 or 96 kb/s), an output format (Automatic keeps MP3, AAC,
+   Opus and OGG files in their format and turns lossless files into MP3), and **Mono** for
+   speech
+3. Press **Compress**
 
-1. Navigate to **"🖼️ Image Compression"** tab
-2. Select an image file
-3. Choose compression level:
-   - **Low**: Quality 95
-   - **Medium**: Quality 85 - *Recommended*
-   - **High**: Quality 70
-4. (Optional) Change file extension
-5. Click **"🚀 Compress Image"**
+### Trim & Preview
 
-### Audio Extraction
+Drop a video or audio file, play or scrub it, set the in/out points (or press I and O),
+then **Export clip**. *Fast copy* is lossless and instant; *Precise* re-encodes for a
+frame-exact cut (GPU-accelerated when enabled).
 
-1. Go to **"🎵 Audio Extraction"** tab
-2. Select a video file
-3. Choose output format (MP3, WAV, AAC, FLAC, OGG)
-4. Click **"🎵 Extract Audio"**
-5. Audio file will be saved in the same directory as the video
+### Compress Image, Convert Image, Convert Audio, Extract Audio
 
-### Audio Conversion
-
-1. Navigate to **"🔄 Audio Conversion"** tab
-2. Choose **Single File** or **Directory**
-3. Select file/directory
-4. Choose target format
-5. Click **"🔄 Convert Audio"**
-
-### Image Conversion
-
-1. Go to **"🖼️ Image Conversion"** tab
-2. Choose **Single File** or **Directory**
-3. Select file/directory
-4. Choose target format
-5. Click **"🖼️ Convert Images"**
+Drop a file (or tick **Batch** for a folder), choose the options and press the button.
+Results are saved next to the source; batches go to a new folder beside it.
 
 ### Screen Recording
 
-1. Navigate to **"🎬 Screen Recording"** tab
-2. Select output directory for recordings
-3. Click **"🔴 Start Recording"**
-4. Click **"⏹️ Stop Recording"** when done
-5. Recording will be saved with timestamp in filename
+1. Open **Screen recorder** and choose where recordings are saved (remembered)
+2. Optionally tick **Record audio** and pick an input
+3. Press **Start recording**, then **Stop recording**; files are named by date and time
+
+### Settings
+
+Turn GPU encoding on or off, choose which GPU encoder to use when several are available,
+see which FFmpeg is in use, and switch between the dark and light themes.
 
 ## File Structure
 
@@ -205,6 +216,8 @@ Multi-Media-Master-Pro-GUI/
 ├── mediamaster/                # Application package
 │   ├── core/                   # Backend layer
 │   │   ├── config.py           # Constants, paths, FFmpeg discovery, helpers
+│   │   ├── hwaccel.py          # GPU encoder detection and FFmpeg arguments
+│   │   ├── capture.py          # Screen / audio capture per OS
 │   │   ├── media.py            # Media probing, filmstrip and waveform generation
 │   │   ├── playback.py         # FFmpeg-driven audio/video preview engine
 │   │   └── worker.py           # Background FFmpeg thread (all tasks)
@@ -217,9 +230,14 @@ Multi-Media-Master-Pro-GUI/
 │       ├── video_view.py       # Preview surface
 │       ├── trim_studio.py      # Trim & preview page
 │       └── main_window.py      # Main window
-├── build.bat                   # Local build script
+├── scripts/
+│   ├── build.py                # Cross-platform PyInstaller build
+│   └── fetch_ffmpeg.py         # Downloads FFmpeg for macOS / Linux (verified)
+├── tests/                      # pytest suite (runs in CI on all three OSes)
+├── docs/screenshots/           # Images used in this README
+├── build.bat / build.sh        # Local build wrappers
 ├── icon.ico                    # Application icon
-├── ffmpeg.exe                  # FFmpeg binary (bundled via Git LFS)
+├── ffmpeg.exe                  # FFmpeg for Windows (Git LFS)
 ├── requirements.txt            # Python dependencies
 ├── README.md                   # This file
 └── .github/workflows/          # CI: builds the exe + installer and publishes a release

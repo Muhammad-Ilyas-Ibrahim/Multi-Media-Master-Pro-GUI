@@ -1,4 +1,12 @@
-"""Background FFmpeg worker thread. Never blocks the UI."""
+"""Background FFmpeg worker thread. Never blocks the UI.
+
+Every task reports progress (0-100), a status line, FFmpeg's log, and ends
+with either `done(message, output_path)` or `failed(message)`.
+
+Video encodes can run on a GPU (params['hw'] = encoder id from hwaccel). If a
+GPU encode fails for any reason the job is retried on the CPU automatically,
+so a driver problem never costs the user a failed task.
+"""
 
 import os
 import csv
@@ -7,6 +15,8 @@ import subprocess
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from . import config
+from . import hwaccel
+from . import media
 
 
 class Worker(QThread):
@@ -26,21 +36,9 @@ class Worker(QThread):
         self._cancel = True
 
     # -- ffmpeg helpers --------------------------------------------------- #
-    def _duration(self, path):
-        try:
-            proc = subprocess.Popen(
-                [config.FFMPEG, '-i', path], stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, text=True,
-                creationflags=config.CREATE_NO_WINDOW)
-            err = proc.communicate()[1]
-            for line in err.split('\n'):
-                if 'Duration:' in line:
-                    d = line.split('Duration:')[1].split(',')[0].strip()
-                    h, m, s = d.split(':')
-                    return float(h) * 3600 + float(m) * 60 + float(s)
-        except Exception:
-            pass
-        return 0.0
+    @staticmethod
+    def _duration(path):
+        return media.probe(path).duration_ms / 1000.0
 
     @staticmethod
     def _time_from_line(line):
@@ -56,8 +54,8 @@ class Worker(QThread):
     def _run(self, cmd, duration, base, span):
         """Run ffmpeg, mapping its time= output onto [base, base+span]."""
         proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            bufsize=1, universal_newlines=True,
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, bufsize=1, universal_newlines=True, errors='replace',
             creationflags=config.CREATE_NO_WINDOW)
         last = base
         while True:
@@ -79,71 +77,44 @@ class Worker(QThread):
         proc.wait()
         return proc.returncode
 
+    def _encode_video(self, build, duration, base, span):
+        """Run `build(enc_id)` on the requested GPU, falling back to the CPU.
+
+        Returns (return_code, encoder id actually used or None for CPU).
+        """
+        enc = self.p.get('hw')
+        rc = self._run(build(enc), duration, base, span)
+        if rc != 0 and enc and not self._cancel:
+            self.log.emit(f"{hwaccel.name_of(enc)} could not encode this file; "
+                          "retrying on the CPU.")
+            self.status.emit("GPU encode failed, retrying on the CPU...")
+            self.progress.emit(base)
+            rc = self._run(build(None), duration, base, span)
+            enc = None
+        return rc, enc
+
+    @staticmethod
+    def _encoder_line(enc):
+        return f"Encoder: {hwaccel.name_of(enc)} (GPU)" if enc else "Encoder: CPU (x264)"
+
     def run(self):
         try:
             getattr(self, self.task)()
         except Exception as e:
             self.failed.emit(str(e))
 
-    @staticmethod
-    def _video_params(level):
-        return {1: ("20", "128k"), 2: ("25", "96k"), 3: ("30", "64k")}[level]
+    _AUDIO_BITRATE = {1: "128k", 2: "96k", 3: "64k"}
 
     @staticmethod
     def _image_quality(level):
         return {1: "3", 2: "6", 3: "12"}[level]
 
-    # -- tasks ------------------------------------------------------------ #
-    def compress_video(self):
-        inp = self.p['input']; level = self.p['level']
-        ext = self.p.get('ext') or config.output_ext(config.ext_of(inp), 'video')
-        self.status.emit("Analyzing video..."); self.progress.emit(4)
-        original = config.file_size_kb(inp); dur = self._duration(inp)
-        d, name = os.path.split(inp); stem = os.path.splitext(name)[0]
-        suffix = {1: "_low", 2: "_compressed", 3: "_high"}[level]
-        out = os.path.join(d, f"{stem}{suffix}.{ext}")
-        crf, ab = self._video_params(level)
-        cmd = [config.FFMPEG, '-i', inp, '-c:v', 'libx264', '-preset', 'medium',
-               '-crf', crf, '-c:a', 'aac', '-b:a', ab, '-movflags', '+faststart', '-y', out]
-        self.status.emit("Compressing video..."); self.progress.emit(8)
-        rc = self._run(cmd, dur, 8, 88)
-        if self._cancel:
-            self.failed.emit("Cancelled."); return
-        if rc != 0:
-            self.failed.emit("FFmpeg failed to compress the video."); return
-        comp = config.file_size_kb(out); self.progress.emit(100)
-        msg = (f"Video compressed successfully.\n\nOriginal: {config.human_size(original)}\n"
-               f"New: {config.human_size(comp)}")
-        if original:
-            msg += f"\nReduction: {((original-comp)/original*100):.1f}%"
-        msg += f"\n\nSaved to:\n{out}"
-        self.done.emit(msg, out)
-
-    def compress_videos(self):
-        self._batch_compress(config.VIDEO_EXTS, is_video=True)
-
-    def compress_image(self):
-        inp = self.p['input']; level = self.p['level']
-        ext = self.p.get('ext') or config.output_ext(config.ext_of(inp), 'image')
-        original = config.file_size_kb(inp)
-        d, name = os.path.split(inp); stem = os.path.splitext(name)[0]
-        suffix = {1: "_q_high", 2: "_compressed", 3: "_q_low"}[level]
-        out = os.path.join(d, f"{stem}{suffix}.{ext}")
-        q = self._image_quality(level)
-        self.status.emit("Compressing image..."); self.progress.emit(30)
-        rc = self._run([config.FFMPEG, '-i', inp, '-q:v', q, '-y', out], 0, 30, 0)
-        if rc != 0:
-            self.failed.emit("FFmpeg failed to compress the image."); return
-        comp = config.file_size_kb(out); self.progress.emit(100)
-        msg = (f"Image compressed successfully.\n\nOriginal: {config.human_size(original)}\n"
-               f"New: {config.human_size(comp)}")
-        if original:
-            msg += f"\nReduction: {((original-comp)/original*100):.1f}%"
-        msg += f"\n\nSaved to:\n{out}"
-        self.done.emit(msg, out)
-
-    def compress_images(self):
-        self._batch_compress(config.IMAGE_EXTS, is_video=False)
+    @staticmethod
+    def _reduction(original_kb, new_kb):
+        msg = f"Original: {config.human_size(original_kb)}\nNew: {config.human_size(new_kb)}"
+        if original_kb:
+            msg += f"\nReduction: {((original_kb - new_kb) / original_kb * 100):.1f}%"
+        return msg
 
     @staticmethod
     def _batch_dst(out_dir, fname, ext, used):
@@ -157,15 +128,139 @@ class Worker(QThread):
         used.add(name.lower())
         return os.path.join(out_dir, name)
 
-    def _batch_compress(self, exts, is_video):
+    @staticmethod
+    def _folder_files(folder, exts):
+        suffixes = tuple('.' + e for e in exts)
+        return sorted(f for f in os.listdir(folder)
+                      if f.lower().endswith(suffixes) and os.path.isfile(os.path.join(folder, f)))
+
+    # -------------------------------------------------------------- video #
+    def _video_cmd(self, src, dst, level, src_kbps):
+        def build(enc):
+            return ([config.FFMPEG, '-hide_banner', '-nostdin', *hwaccel.input_args(enc),
+                     '-i', src, *hwaccel.video_args(level, enc, src_kbps),
+                     '-c:a', 'aac', '-b:a', self._AUDIO_BITRATE[level],
+                     '-movflags', '+faststart', '-y', dst])
+        return build
+
+    def compress_video(self):
+        inp = self.p['input']; level = self.p['level']
+        ext = self.p.get('ext') or config.output_ext(config.ext_of(inp), 'video')
+        self.status.emit("Analyzing video..."); self.progress.emit(2)
+        info = media.probe(inp)
+        original = config.file_size_kb(inp)
+        d, name = os.path.split(inp); stem = os.path.splitext(name)[0]
+        out = config.unique_path(os.path.join(d, f"{stem}_compressed.{ext}"))
+        enc = self.p.get('hw')
+        self.status.emit(f"Compressing video on {'the GPU' if enc else 'the CPU'}...")
+        self.progress.emit(4)
+        rc, used = self._encode_video(self._video_cmd(inp, out, level, info.bitrate_kbps),
+                                      info.duration_ms / 1000.0, 4, 95)
+        if self._cancel:
+            self._discard(out); self.failed.emit("Cancelled."); return
+        if rc != 0:
+            self._discard(out); self.failed.emit("FFmpeg failed to compress the video."); return
+        self.progress.emit(100)
+        msg = (f"Video compressed.\n\n{self._reduction(original, config.file_size_kb(out))}\n"
+               f"{self._encoder_line(used)}\n\nSaved to:\n{out}")
+        self.done.emit(msg, out)
+
+    def compress_videos(self):
+        self._batch_compress(config.VIDEO_EXTS, kind='video')
+
+    # -------------------------------------------------------------- image #
+    def compress_image(self):
+        inp = self.p['input']; level = self.p['level']
+        ext = self.p.get('ext') or config.output_ext(config.ext_of(inp), 'image')
+        original = config.file_size_kb(inp)
+        d, name = os.path.split(inp); stem = os.path.splitext(name)[0]
+        out = config.unique_path(os.path.join(d, f"{stem}_compressed.{ext}"))
+        self.status.emit("Compressing image..."); self.progress.emit(30)
+        rc = self._run([config.FFMPEG, '-hide_banner', '-nostdin', '-i', inp,
+                        '-q:v', self._image_quality(level), '-y', out], 0, 30, 0)
+        if rc != 0:
+            self._discard(out); self.failed.emit("FFmpeg failed to compress the image."); return
+        self.progress.emit(100)
+        self.done.emit(f"Image compressed.\n\n{self._reduction(original, config.file_size_kb(out))}"
+                       f"\n\nSaved to:\n{out}", out)
+
+    def compress_images(self):
+        self._batch_compress(config.IMAGE_EXTS, kind='image')
+
+    # -------------------------------------------------------------- audio #
+    # Target bit rates (kb/s, stereo) per output codec and level.
+    _AUDIO_TARGETS = {
+        'mp3': ('libmp3lame', {1: 192, 2: 128, 3: 96}),
+        'm4a': ('aac', {1: 160, 2: 112, 3: 80}),
+        'aac': ('aac', {1: 160, 2: 112, 3: 80}),
+        'opus': ('libopus', {1: 128, 2: 96, 3: 64}),
+        'ogg': ('libvorbis', {1: 160, 2: 112, 3: 80}),
+    }
+
+    def _audio_cmd(self, src, dst, out_ext, level, mono, src_kbps):
+        codec, table = self._AUDIO_TARGETS[out_ext]
+        kbps = table[level]
+        if mono:
+            kbps = max(32, int(kbps * 0.6))
+        if src_kbps:
+            # Never "compress" to a higher bit rate than the source already has.
+            kbps = min(kbps, max(32, int(src_kbps * 0.8)))
+        cmd = [config.FFMPEG, '-hide_banner', '-nostdin', '-i', src, '-map', '0:a:0']
+        if out_ext in ('mp3', 'm4a'):
+            # Keep embedded cover art where the container supports it.
+            cmd += ['-map', '0:v?', '-c:v', 'copy', '-disposition:v', 'attached_pic']
+        cmd += ['-c:a', codec, '-b:a', f"{kbps}k"]
+        if mono:
+            cmd += ['-ac', '1']
+        if out_ext == 'opus':
+            cmd += ['-vbr', 'on']
+        return cmd + ['-map_metadata', '0', '-y', dst], kbps
+
+    def _audio_out_ext(self, src):
+        fmt = self.p.get('fmt')
+        if fmt:
+            return fmt
+        src_ext = config.ext_of(src)
+        # Lossy sources keep their format; lossless/raw ones become MP3.
+        return src_ext if src_ext in self._AUDIO_TARGETS else 'mp3'
+
+    def compress_audio(self):
+        inp = self.p['input']; level = self.p['level']; mono = bool(self.p.get('mono'))
+        out_ext = self._audio_out_ext(inp)
+        info = media.probe(inp)
+        original = config.file_size_kb(inp)
+        d, name = os.path.split(inp); stem = os.path.splitext(name)[0]
+        out = config.unique_path(os.path.join(d, f"{stem}_compressed.{out_ext}"))
+        cmd, kbps = self._audio_cmd(inp, out, out_ext, level, mono, info.bitrate_kbps)
+        self.status.emit("Compressing audio..."); self.progress.emit(4)
+        rc = self._run(cmd, info.duration_ms / 1000.0, 4, 95)
+        if self._cancel:
+            self._discard(out); self.failed.emit("Cancelled."); return
+        if rc != 0:
+            self._discard(out); self.failed.emit("FFmpeg failed to compress the audio."); return
+        new = config.file_size_kb(out)
+        self.progress.emit(100)
+        note = ""
+        if original and new >= original * 0.95:
+            note = "\nThe source was already well compressed, so the saving is small."
+        self.done.emit(f"Audio compressed.\n\n{self._reduction(original, new)}\n"
+                       f"Format: {out_ext.upper()}, {kbps} kb/s{' mono' if mono else ''}{note}"
+                       f"\n\nSaved to:\n{out}", out)
+
+    def compress_audios(self):
+        self._batch_compress(config.AUDIO_EXTS, kind='audio')
+
+    # -------------------------------------------------------------- batch #
+    def _batch_compress(self, exts, kind):
         folder = self.p['input']; level = self.p['level']; new_ext = self.p.get('ext')
-        files = [f for f in os.listdir(folder)
-                 if f.lower().endswith(tuple('.' + e for e in exts))]
+        files = self._folder_files(folder, exts)
         if not files:
             self.failed.emit("No matching media files found in that folder."); return
         out_dir = folder.rstrip('/\\') + "_compressed"; os.makedirs(out_dir, exist_ok=True)
         csv_path = os.path.join(out_dir, 'compression_data.csv'); total = len(files)
         self.status.emit(f"Found {total} file(s). Starting batch...")
+        gpu_used = cpu_used = 0
+        failures = []
         with open(csv_path, 'w', newline='') as cf:
             w = csv.writer(cf)
             w.writerow(['File', 'Original (KB)', 'Compressed (KB)', 'Reduction (%)'])
@@ -173,39 +268,66 @@ class Worker(QThread):
             for i, fname in enumerate(files):
                 if self._cancel:
                     self.failed.emit("Cancelled."); return
-                src = os.path.join(folder, fname); stem = os.path.splitext(fname)[0]
-                ext = new_ext or config.output_ext(config.ext_of(fname),
-                                                   'video' if is_video else 'image')
-                dst = self._batch_dst(out_dir, fname, ext, used); orig = config.file_size_kb(src)
-                base = int(i / total * 100); span = int(1 / total * 100)
+                src = os.path.join(folder, fname)
+                base = int(i / total * 100); span = max(1, int(100 / total))
                 self.status.emit(f"Processing {i+1}/{total}: {fname}")
-                if is_video:
-                    crf, ab = self._video_params(level)
-                    cmd = [config.FFMPEG, '-i', src, '-c:v', 'libx264', '-preset', 'medium',
-                           '-crf', crf, '-c:a', 'aac', '-b:a', ab, '-movflags', '+faststart', '-y', dst]
-                    self._run(cmd, self._duration(src), base, span)
+                orig = config.file_size_kb(src)
+                if kind == 'video':
+                    ext = new_ext or config.output_ext(config.ext_of(fname), 'video')
+                    dst = self._batch_dst(out_dir, fname, ext, used)
+                    info = media.probe(src)
+                    rc, enc = self._encode_video(self._video_cmd(src, dst, level, info.bitrate_kbps),
+                                                 info.duration_ms / 1000.0, base, span)
+                    if rc == 0:
+                        gpu_used += 1 if enc else 0
+                        cpu_used += 0 if enc else 1
+                elif kind == 'audio':
+                    out_ext = self._audio_out_ext(src)
+                    dst = self._batch_dst(out_dir, fname, out_ext, used)
+                    info = media.probe(src)
+                    cmd, _kbps = self._audio_cmd(src, dst, out_ext, level,
+                                                 bool(self.p.get('mono')), info.bitrate_kbps)
+                    rc = self._run(cmd, info.duration_ms / 1000.0, base, span)
                 else:
-                    q = self._image_quality(level)
-                    self._run([config.FFMPEG, '-i', src, '-q:v', q, '-y', dst], 0, 0, 0)
+                    ext = new_ext or config.output_ext(config.ext_of(fname), 'image')
+                    dst = self._batch_dst(out_dir, fname, ext, used)
+                    rc = self._run([config.FFMPEG, '-hide_banner', '-nostdin', '-i', src,
+                                    '-q:v', self._image_quality(level), '-y', dst], 0, 0, 0)
                     self.progress.emit(base + span)
+                if rc != 0:
+                    failures.append(fname)
+                    self._discard(dst)
+                    self.log.emit(f"Failed: {fname}")
+                    continue
                 comp = config.file_size_kb(dst)
                 red = f"{((orig-comp)/orig*100):.1f}" if orig else "0"
                 w.writerow([fname, orig, comp, red]); self.log.emit(f"Done: {fname}  ({red}% smaller)")
         self.progress.emit(100)
-        self.done.emit(f"Batch complete. {total} file(s) compressed.\n\nSaved to:\n{out_dir}", out_dir)
+        ok = total - len(failures)
+        msg = f"Batch complete. {ok} of {total} file(s) compressed."
+        if failures:
+            msg += f"\n{len(failures)} could not be processed (see the log)."
+        if kind == 'video' and ok:
+            if gpu_used and cpu_used:
+                msg += f"\n{gpu_used} encoded on the GPU, {cpu_used} on the CPU."
+            elif gpu_used:
+                msg += f"\nEncoder: {hwaccel.name_of(self.p.get('hw'))} (GPU)"
+        self.done.emit(f"{msg}\n\nSaved to:\n{out_dir}", out_dir)
 
+    # ---------------------------------------------------------- extract/convert #
     def extract_audio(self):
         mode = self.p['mode']; inp = self.p['input']
         if mode == 'single':
-            d, name = os.path.split(inp); out = os.path.join(d, os.path.splitext(name)[0] + '.mp3')
+            d, name = os.path.split(inp)
+            out = config.unique_path(os.path.join(d, os.path.splitext(name)[0] + '.mp3'))
             dur = self._duration(inp); self.status.emit("Extracting audio..."); self.progress.emit(6)
-            rc = self._run([config.FFMPEG, '-i', inp, '-q:a', '0', '-map', 'a', '-y', out], dur, 6, 90)
+            rc = self._run([config.FFMPEG, '-hide_banner', '-nostdin', '-i', inp,
+                            '-q:a', '0', '-map', 'a', '-y', out], dur, 6, 90)
             if rc != 0:
-                self.failed.emit("FFmpeg failed to extract audio."); return
-            self.progress.emit(100); self.done.emit(f"Audio extracted successfully.\n\nSaved to:\n{out}", out)
+                self._discard(out); self.failed.emit("FFmpeg failed to extract audio."); return
+            self.progress.emit(100); self.done.emit(f"Audio extracted.\n\nSaved to:\n{out}", out)
         else:
-            files = [f for f in os.listdir(inp)
-                     if f.lower().endswith(tuple('.' + e for e in config.VIDEO_EXTS))]
+            files = self._folder_files(inp, config.VIDEO_EXTS)
             if not files:
                 self.failed.emit("No video files found in that folder."); return
             out_dir = inp.rstrip('/\\') + "_audio"; os.makedirs(out_dir, exist_ok=True); total = len(files)
@@ -215,26 +337,27 @@ class Worker(QThread):
                     self.failed.emit("Cancelled."); return
                 src = os.path.join(inp, fname); dst = self._batch_dst(out_dir, fname, 'mp3', used)
                 self.status.emit(f"Extracting {i+1}/{total}: {fname}")
-                base = int(i / total * 100); span = int(1 / total * 100)
-                self._run([config.FFMPEG, '-i', src, '-q:a', '0', '-map', 'a', '-y', dst],
-                          self._duration(src), base, span)
+                base = int(i / total * 100); span = max(1, int(100 / total))
+                self._run([config.FFMPEG, '-hide_banner', '-nostdin', '-i', src,
+                           '-q:a', '0', '-map', 'a', '-y', dst], self._duration(src), base, span)
             self.progress.emit(100)
             self.done.emit(f"Extracted audio from {total} file(s).\n\nSaved to:\n{out_dir}", out_dir)
 
     def convert_media(self):
         mode = self.p['mode']; inp = self.p['input']; ext = self.p['ext']; kind = self.p['kind']
         if mode == 'single':
-            d, name = os.path.split(inp); out = os.path.join(d, os.path.splitext(name)[0] + f'.{ext}')
+            d, name = os.path.split(inp)
+            out = config.unique_path(os.path.join(d, os.path.splitext(name)[0] + f'.{ext}'))
             dur = self._duration(inp) if kind == 'audio' else 0
             self.status.emit(f"Converting to .{ext}..."); self.progress.emit(20 if kind == 'image' else 6)
-            rc = self._run([config.FFMPEG, '-i', inp, '-y', out], dur, 6, 90)
+            rc = self._run([config.FFMPEG, '-hide_banner', '-nostdin', '-i', inp, '-y', out],
+                           dur, 6, 90)
             if rc != 0:
-                self.failed.emit("FFmpeg failed to convert the file."); return
-            self.progress.emit(100); self.done.emit(f"Converted successfully.\n\nSaved to:\n{out}", out)
+                self._discard(out); self.failed.emit("FFmpeg failed to convert the file."); return
+            self.progress.emit(100); self.done.emit(f"Converted.\n\nSaved to:\n{out}", out)
         else:
             src_exts = config.AUDIO_EXTS if kind == 'audio' else config.IMAGE_EXTS
-            files = [f for f in os.listdir(inp)
-                     if f.lower().endswith(tuple('.' + e for e in src_exts))]
+            files = self._folder_files(inp, src_exts)
             if not files:
                 self.failed.emit("No matching files found in that folder."); return
             out_dir = inp.rstrip('/\\') + f"_{ext}"; os.makedirs(out_dir, exist_ok=True); total = len(files)
@@ -244,14 +367,16 @@ class Worker(QThread):
                     self.failed.emit("Cancelled."); return
                 src = os.path.join(inp, fname); dst = self._batch_dst(out_dir, fname, ext, used)
                 self.status.emit(f"Converting {i+1}/{total}: {fname}")
-                base = int(i / total * 100); span = int(1 / total * 100)
+                base = int(i / total * 100); span = max(1, int(100 / total))
                 dur = self._duration(src) if kind == 'audio' else 0
-                self._run([config.FFMPEG, '-i', src, '-y', dst], dur, base, span)
+                self._run([config.FFMPEG, '-hide_banner', '-nostdin', '-i', src, '-y', dst],
+                          dur, base, span)
                 if kind == 'image':
                     self.progress.emit(base + span)
             self.progress.emit(100)
             self.done.emit(f"Converted {total} file(s) to .{ext}.\n\nSaved to:\n{out_dir}", out_dir)
 
+    # --------------------------------------------------------------- trim #
     # Encoder choices per output container, used when a trim is re-encoded.
     _AUDIO_CODECS = {
         'mp3': ['-c:a', 'libmp3lame', '-q:a', '2'],
@@ -265,22 +390,19 @@ class Worker(QThread):
         'opus': ['-c:a', 'libopus', '-b:a', '160k'],
         'wma': ['-c:a', 'wmav2', '-b:a', '192k'],
         'aiff': ['-c:a', 'pcm_s16be'],
-        'mka': ['-c:a', 'flac'],
         'aif': ['-c:a', 'pcm_s16be'],
+        'mka': ['-c:a', 'flac'],
     }
-    _VIDEO_CODECS = {
+    # Containers that don't take H.264: CPU encoders only.
+    _OTHER_VIDEO_CODECS = {
         'webm': ['-c:v', 'libvpx-vp9', '-crf', '32', '-b:v', '0', '-row-mt', '1',
                  '-deadline', 'good', '-cpu-used', '4', '-c:a', 'libopus', '-b:a', '128k'],
-        'avi': ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
-                '-pix_fmt', 'yuv420p', '-c:a', 'libmp3lame', '-q:a', '2'],
         'wmv': ['-c:v', 'wmv2', '-q:v', '3', '-c:a', 'wmav2', '-b:a', '192k'],
+        'asf': ['-c:v', 'wmv2', '-q:v', '3', '-c:a', 'wmav2', '-b:a', '192k'],
         'mpg': ['-c:v', 'mpeg2video', '-q:v', '3', '-c:a', 'mp2', '-b:a', '192k'],
         'mpeg': ['-c:v', 'mpeg2video', '-q:v', '3', '-c:a', 'mp2', '-b:a', '192k'],
-        'flv': ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
-                '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k'],
+        'ogv': ['-c:v', 'libtheora', '-q:v', '8', '-c:a', 'libvorbis', '-q:a', '5'],
     }
-    _H264_AAC = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
-                 '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k']
 
     def trim_media(self):
         """Cut [start_ms, end_ms] out of a video or audio file.
@@ -292,12 +414,13 @@ class Worker(QThread):
             precise     re-encode for a frame-exact cut (else stream copy)
             out_ext     target extension, or None to keep the source's
             audio_only  drop the picture (e.g. export a clip's sound as MP3)
+            hw          GPU encoder id for H.264 re-encodes, or None
         """
         inp = self.p['input']
         start_ms = max(0, int(self.p.get('start_ms', 0)))
         end_ms = int(self.p.get('end_ms', 0))
         audio_only = bool(self.p.get('audio_only', False))
-        src_ext = os.path.splitext(inp)[1].lstrip('.').lower()
+        src_ext = config.ext_of(inp)
         precise = bool(self.p.get('precise', False))
         out_ext = (self.p.get('out_ext') or '').lower()
         if not out_ext:
@@ -323,18 +446,28 @@ class Worker(QThread):
         if dur <= 0:
             self.failed.emit("The trim range is empty."); return
 
-        def build(precise, out_ext, out):
-            cmd = [config.FFMPEG, '-hide_banner', '-nostdin',
-                   '-ss', f"{start_ms / 1000.0:.3f}", '-i', inp, '-t', f"{dur:.3f}"]
+        def is_h264(precise, out_ext):
             is_audio_target = audio_only or (out_ext in config.AUDIO_EXTS
                                              and out_ext not in config.VIDEO_EXTS)
-            if precise:
-                if is_audio_target:
-                    cmd += ['-vn', '-sn', '-dn'] + self._AUDIO_CODECS.get(out_ext, [])
-                else:
-                    cmd += ['-sn', '-dn'] + self._VIDEO_CODECS.get(out_ext, self._H264_AAC)
-                    if out_ext in ('mp4', 'm4v', 'mov'):
-                        cmd += ['-movflags', '+faststart']
+            return precise and not is_audio_target and out_ext not in self._OTHER_VIDEO_CODECS
+
+        def build(precise, out_ext, out, enc):
+            is_audio_target = audio_only or (out_ext in config.AUDIO_EXTS
+                                             and out_ext not in config.VIDEO_EXTS)
+            h264 = is_h264(precise, out_ext)
+            pre = hwaccel.input_args(enc) if h264 else []
+            cmd = [config.FFMPEG, '-hide_banner', '-nostdin', *pre,
+                   '-ss', f"{start_ms / 1000.0:.3f}", '-i', inp, '-t', f"{dur:.3f}"]
+            if precise and is_audio_target:
+                cmd += ['-vn', '-sn', '-dn'] + self._AUDIO_CODECS.get(out_ext, [])
+            elif precise and not h264:
+                cmd += ['-sn', '-dn'] + self._OTHER_VIDEO_CODECS[out_ext]
+            elif h264:
+                audio = (['-c:a', 'libmp3lame', '-q:a', '2'] if out_ext == 'avi'
+                         else ['-c:a', 'aac', '-b:a', '192k'])
+                cmd += ['-sn', '-dn'] + hwaccel.video_args(0, enc) + audio
+                if out_ext in ('mp4', 'm4v', 'mov'):
+                    cmd += ['-movflags', '+faststart']
             else:
                 # Input-side -ss seeks to the keyframe at/before the in point.
                 cmd += ['-map', '0:v?', '-map', '0:a?', '-c', 'copy',
@@ -344,39 +477,46 @@ class Worker(QThread):
         def attempt(precise, out_ext, out):
             self.status.emit("Trimming (precise re-encode)..." if precise
                              else "Trimming (fast copy)...")
-            cmd = build(precise, out_ext, out)
-            self.log.emit(" ".join(f'"{c}"' if ' ' in c else c for c in cmd))
-            rc = self._run(cmd, dur, 5, 93)
+            self.progress.emit(5)
+
+            def logged(enc):
+                cmd = build(precise, out_ext, out, enc)
+                self.log.emit(" ".join(f'"{c}"' if ' ' in c else c for c in cmd))
+                return cmd
+            if is_h264(precise, out_ext):
+                rc, enc = self._encode_video(logged, dur, 5, 94)      # GPU, CPU fallback
+            else:
+                rc, enc = self._run(logged(None), dur, 5, 94), None   # copy / audio: no GPU
             ok = rc == 0 and os.path.exists(out) and os.path.getsize(out) > 0
             if not ok:
                 self._discard(out)
-            return ok
+            return ok, enc
 
-        self.progress.emit(5)
-        ok = attempt(precise, out_ext, out)
+        ok, enc = attempt(precise, out_ext, out)
         if not ok and not precise and not self._cancel:
             # Some codecs (old RealMedia, game formats, ...) can't be copied into
             # any container FFmpeg writes. Re-encode instead of giving up.
             self.log.emit("Fast copy isn't possible for this file; re-encoding instead.")
-            if not self.p.get('out_ext'):
-                kind_video = out_ext in config.VIDEO_EXTS
-                if out_ext in ('mkv', 'mka'):
-                    out_ext = 'mp4' if kind_video else 'mp3'
-                    out = config.unique_path(os.path.join(d, f"{stem}_trimmed.{out_ext}"))
-            self.progress.emit(5)
-            ok = attempt(True, out_ext, out)
+            if not self.p.get('out_ext') and out_ext in ('mkv', 'mka'):
+                out_ext = 'mp4' if out_ext == 'mkv' else 'mp3'
+                out = config.unique_path(os.path.join(d, f"{stem}_trimmed.{out_ext}"))
+            precise = True
+            ok, enc = attempt(True, out_ext, out)
         if self._cancel:
             self._discard(out)
             self.failed.emit("Cancelled."); return
         if not ok:
             self.failed.emit("FFmpeg could not trim this file. Open the log for details."); return
         self.progress.emit(100)
-        self.done.emit(f"Clip saved ({config.fmt_duration(end_ms - start_ms)}).\n\nSaved to:\n{out}", out)
+        video_reencoded = precise and not audio_only and out_ext not in config.AUDIO_EXTS
+        extra = f"\n{self._encoder_line(enc)}" if video_reencoded else ""
+        self.done.emit(f"Clip saved ({config.fmt_duration(end_ms - start_ms)}).{extra}"
+                       f"\n\nSaved to:\n{out}", out)
 
     @staticmethod
     def _discard(path):
         try:
-            if os.path.exists(path):
+            if path and os.path.isfile(path):
                 os.remove(path)
         except OSError:
             pass
