@@ -29,7 +29,6 @@ class VideoView(dnd.DropTarget, QWidget):
         self._mode = 'empty'            # 'empty' | 'video' | 'audio' | 'loading'
         self._title = ""
         self._subtitle = ""
-        self._message = ""
         self.init_drops()
 
         self._size_timer = QTimer(self)
@@ -55,14 +54,12 @@ class VideoView(dnd.DropTarget, QWidget):
     def show_empty(self):
         self._mode = 'empty'
         self._image = None
-        self._message = ""
         self.update()
 
     def show_loading(self, title):
         self._mode = 'loading'
         self._image = None
         self._title = title
-        self._message = ""
         self.update()
 
     def show_video(self):
@@ -74,11 +71,6 @@ class VideoView(dnd.DropTarget, QWidget):
         self._image = None
         self._title = title
         self._subtitle = subtitle
-        self.update()
-
-    def set_message(self, text):
-        """A short note drawn over the frame (e.g. 'preview unavailable')."""
-        self._message = text or ""
         self.update()
 
     # -- drops ------------------------------------------------------------ #
@@ -138,8 +130,6 @@ class VideoView(dnd.DropTarget, QWidget):
         elif self._mode == 'loading':
             self._paint_caption(p, pal, 'ph.film-strip', self._title, "Loading preview…")
 
-        if self._message:
-            self._paint_message(p)
         if drop_on:
             p.setRenderHint(QPainter.Antialiasing, True)
             p.setPen(QPen(QColor(pal['accent']), 2))
@@ -181,17 +171,3 @@ class VideoView(dnd.DropTarget, QWidget):
 
     def _paint_audio(self, p, pal):
         self._paint_caption(p, pal, 'ph.music-notes', self._title, self._subtitle)
-
-    def _paint_message(self, p):
-        f = QFont(self.font())
-        f.setPixelSize(12)
-        p.setFont(f)
-        fm = p.fontMetrics()
-        w = min(self.width() - 24, fm.horizontalAdvance(self._message) + 24)
-        rect = QRectF((self.width() - w) / 2, 12, w, 26)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0, 0, 0, 170))
-        p.drawRoundedRect(rect, 4, 4)
-        p.setPen(QColor('#e6e6e6'))
-        p.drawText(rect, Qt.AlignCenter, fm.elidedText(self._message, Qt.ElideRight, int(w - 16)))

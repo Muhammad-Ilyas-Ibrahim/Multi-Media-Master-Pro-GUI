@@ -1,72 +1,149 @@
-name: Build & Release (GUI)
-
-permissions:
-  contents: write
+name: Build & Release
 
 # Versioning is tag-driven: the git tag IS the version.
-#   - Push to main (incl. a merged PR) -> build + upload the installer as an artifact
-#   - Push a tag v*                     -> build + publish a GitHub Release named after the tag
-# Cut a release with:  git tag v2.0 && git push origin v2.0
+#   - Pull request / push to main  -> tests on Windows, macOS, Linux + build all packages
+#   - Push a tag v*                 -> the same, then publish one GitHub Release with
+#                                      every package and a SHA256SUMS.txt
+# Cut a release with:  git tag v2.1.0 && git push origin v2.1.0
 on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
+  pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: '3.11'
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # avoids API rate limits in fetch_ffmpeg.py
+
 jobs:
-  build:
-    runs-on: windows-latest
-
+  # ------------------------------------------------------------------ tests
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, macos-14, ubuntu-22.04 ]
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          lfs: true          # ffmpeg.exe is stored via Git LFS
+          lfs: ${{ runner.os == 'Windows' }}   # ffmpeg.exe (Git LFS) is Windows-only
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
 
-      - name: Install Dependencies
+      - name: Qt runtime libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-xfixes0 libxcb-shape0 \
+            libxcb-cursor0 libpulse-mainloop-glib0 libfontconfig1 libdbus-1-3
+
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
+          pip install -r requirements.txt -r requirements-dev.txt
 
-      - name: Resolve Version (from git tag)
-        id: version
+      - name: Fetch FFmpeg (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: python scripts/fetch_ffmpeg.py
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -v
+
+  # ------------------------------------------------------------------ builds
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, platform: windows-x64 }
+          - { os: macos-14,       platform: macos-arm64 }    # Apple Silicon
+          - { os: macos-15-intel, platform: macos-x64 }      # Intel Macs
+          - { os: ubuntu-22.04,   platform: linux-x64 }      # glibc 2.35: runs on most current distros
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: ${{ runner.os == 'Windows' }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Qt runtime libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-xfixes0 libxcb-shape0 \
+            libxcb-cursor0 libpulse-mainloop-glib0 libfontconfig1 libdbus-1-3 file
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Resolve version (from git tag)
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.0-dev+${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Building version $VERSION for ${{ matrix.platform }}"
+
+      - name: Fetch FFmpeg (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: python scripts/fetch_ffmpeg.py --platform ${{ matrix.platform }}
+
+      - name: Build app (PyInstaller)
+        run: python scripts/build.py --version "${{ env.VERSION }}"
+
+      # Launch the *packaged* app headless: proves it starts and finds its FFmpeg.
+      - name: Self-test packaged app
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          case "${{ runner.os }}" in
+            Windows) APP="dist/MultiMediaMasterPro/MultiMediaMasterPro.exe" ;;
+            macOS)   APP="dist/MultiMediaMasterPro.app/Contents/MacOS/MultiMediaMasterPro" ;;
+            Linux)   APP="dist/MultiMediaMasterPro/MultiMediaMasterPro" ;;
+          esac
+          "$APP" --self-test=selftest.txt || { cat selftest.txt 2>/dev/null; exit 1; }
+          cat selftest.txt
+          grep -q "RESULT: OK" selftest.txt
+
+      # ---------------- Windows: installer + portable zip
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF -like 'refs/tags/v*') {
-            $v = $env:GITHUB_REF_NAME -replace '^v', ''
-          } else {
-            $v = "0.0.0-dev+$($env:GITHUB_SHA.Substring(0,7))"
-          }
-          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Building version: $v"
-
-      - name: Build EXE (PyInstaller one-folder windowed app)
-        shell: cmd
-        run: |
-          pyinstaller --onedir --windowed --noconsole ^
-            --icon=icon.ico ^
-            --add-data "ffmpeg.exe;." ^
-            --add-data "icon.ico;." ^
-            --collect-all PyQt5 ^
-            --collect-all qtawesome ^
-            --hidden-import=PyQt5.QtMultimedia ^
-            --hidden-import=PyQt5.QtMultimediaWidgets ^
-            --clean --noconfirm ^
-            --name "MultiMediaMasterPro" ^
-            main.py
-
-      - name: Generate Inno Setup script
-        shell: pwsh
-        run: |
+          $v = $env:VERSION
           $lines = @(
             '#define MyAppName "MultiMediaMasterPro"',
-            "#define MyAppVersion ""$($env:VERSION)""",
+            "#define MyAppVersion ""$v""",
             '#define MyAppPublisher "Blue Peak Technologies"',
             '#define MyAppExeName "MultiMediaMasterPro.exe"',
             '',
@@ -80,8 +157,8 @@ jobs:
             'ArchitecturesAllowed=x64compatible',
             'ArchitecturesInstallIn64BitMode=x64compatible',
             'DisableProgramGroupPage=yes',
-            'OutputDir=installer',
-            'OutputBaseFilename=MultiMediaMasterPro-GUI-Setup-v{#MyAppVersion}',
+            'OutputDir=release',
+            'OutputBaseFilename=MultiMediaMasterPro-{#MyAppVersion}-windows-x64-setup',
             'SetupIconFile=icon.ico',
             'SolidCompression=yes',
             'WizardStyle=modern',
@@ -93,7 +170,6 @@ jobs:
             'Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked',
             '',
             '[Files]',
-            'Source: "dist\MultiMediaMasterPro\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion',
             'Source: "dist\MultiMediaMasterPro\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs',
             '',
             '[Icons]',
@@ -104,27 +180,99 @@ jobs:
             'Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,MultiMediaMasterPro}"; Flags: nowait postinstall skipifsilent'
           )
           Set-Content -Path installer.iss -Value $lines -Encoding utf8
-          Get-Content installer.iss
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist\MultiMediaMasterPro -DestinationPath "release\MultiMediaMasterPro-$v-windows-x64-portable.zip"
 
-      - name: Install Inno Setup
-        run: choco install innosetup -y --no-progress
+      # ---------------- macOS: drag-to-Applications disk image
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p release dmg
+          cp -R dist/MultiMediaMasterPro.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "MultiMedia Master Pro" -srcfolder dmg -ov -format UDZO \
+            "release/MultiMediaMasterPro-${VERSION}-${{ matrix.platform }}.dmg"
 
-      - name: Build Installer (Inno Setup)
-        shell: cmd
-        run: '"%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" installer.iss'
+      # ---------------- Linux: AppImage + tar.gz
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p release
+          tar -C dist -czf "release/MultiMediaMasterPro-${VERSION}-linux-x64.tar.gz" MultiMediaMasterPro
 
-      - name: Upload Installer Artifact
+          APPDIR=AppDir
+          mkdir -p "$APPDIR/usr/lib" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          cp -R dist/MultiMediaMasterPro "$APPDIR/usr/lib/"
+          python -c "from PIL import Image; Image.open('icon.ico').resize((256, 256)).save('$APPDIR/multimediamasterpro.png')"
+          cp "$APPDIR/multimediamasterpro.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/"
+          printf '%s\n' '#!/bin/sh' \
+            'HERE="$(dirname "$(readlink -f "$0")")"' \
+            'exec "$HERE/usr/lib/MultiMediaMasterPro/MultiMediaMasterPro" "$@"' > "$APPDIR/AppRun"
+          chmod +x "$APPDIR/AppRun"
+          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=MultiMedia Master Pro' \
+            'Comment=Compress, convert, trim and record video, audio and images' \
+            'Exec=MultiMediaMasterPro' 'Icon=multimediamasterpro' \
+            'Categories=AudioVideo;Video;Audio;Graphics;' 'Terminal=false' \
+            > "$APPDIR/multimediamasterpro.desktop"
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 ./appimagetool "$APPDIR" \
+            "release/MultiMediaMasterPro-${VERSION}-linux-x86_64.AppImage"
+
+      - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
-          name: MultiMediaMasterPro-GUI-Installer
-          path: installer/*.exe
+          name: packages-${{ matrix.platform }}
+          path: release/*
+          if-no-files-found: error
 
-      - name: Create Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  # ----------------------------------------------------------------- release
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: installer/*.exe
-          name: Multi-Media-Master-Pro GUI ${{ github.ref_name }}
+          pattern: packages-*
+          path: release
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: release
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Release notes
+        run: |
+          cat > notes.md <<'EOF'
+          ## Downloads
+          | Platform | File |
+          |---|---|
+          | Windows 10/11 (x64) | `…-windows-x64-setup.exe` (installer) or `…-portable.zip` |
+          | macOS, Apple Silicon (M1 and later) | `…-macos-arm64.dmg` |
+          | macOS, Intel | `…-macos-x64.dmg` |
+          | Linux (x86_64) | `…-linux-x86_64.AppImage` or `…-linux-x64.tar.gz` |
+
+          FFmpeg is bundled in every package; nothing else to install.
+
+          **macOS:** the app is not notarized by Apple. The first time, right-click the app
+          and choose **Open**, or run `xattr -dr com.apple.quarantine "/Applications/MultiMediaMasterPro.app"`.
+
+          **Linux:** make the AppImage executable (`chmod +x`) and run it. Screen recording
+          needs an X11 session.
+
+          Verify downloads with `SHA256SUMS.txt`.
+          EOF
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: MultiMedia Master Pro ${{ github.ref_name }}
+          body_path: notes.md
           generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          files: release/*

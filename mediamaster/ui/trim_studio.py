@@ -16,7 +16,7 @@ import os
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFrame, QFileDialog, QMessageBox,
-    QComboBox, QSlider, QShortcut, QSizePolicy, QLabel
+    QComboBox, QSlider, QShortcut, QSizePolicy
 )
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QWIDGETSIZE_MAX
@@ -31,6 +31,7 @@ from .widgets import (
 from .timeline import TrimTimeline
 from .video_view import VideoView
 from ..core import config
+from ..core import hwaccel
 from ..core import media
 from ..core.playback import PlaybackEngine
 
@@ -179,6 +180,8 @@ class TrimStudio(QWidget):
         exp = FlowLayout(hspacing=18, vspacing=8)
         exp.addWidget(group(label("Cut", "formLabel"), self.mode, spacing=8))
         exp.addWidget(group(label("Format", "formLabel"), self.format, spacing=8))
+        self._export_row = exp
+        self._export_extra_at = exp.count()     # where add_export_option inserts
         exp.addStretch()
         exp.addWidget(self.export_btn)
         pl.addLayout(exp)
@@ -457,8 +460,14 @@ class TrimStudio(QWidget):
             'precise': self.mode.value() == 'precise',
             'out_ext': ext,
             'audio_only': audio_only,
+            'hw': hwaccel.active_encoder(),
             'has_video': self.info.has_video,
         })
+
+    def add_export_option(self, widget):
+        """Let the host add a control (e.g. "Use GPU") to the export row."""
+        self._export_row.insertWidget(self._export_extra_at, widget)
+        self._export_extra_at += 1
 
     # ------------------------------------------------------------ lifecycle #
     def _fix_readout_sizes(self):

@@ -48,11 +48,6 @@ def pixmap(name, color, px):
     return icon(name, color).pixmap(QSize(px, px)) if HAS_QTA else QPixmap()
 
 
-# Backwards-compatible names used elsewhere in the package.
-fa = icon
-fa_pixmap = pixmap
-
-
 def _apply(widget, name, role, px):
     if isinstance(widget, QAbstractButton):
         widget.setIcon(icon(name, _color(role)))
