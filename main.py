@@ -69,7 +69,7 @@ def self_test(report_path=None):
         for i in range(len(win.pages)):
             win._select(i)
         app.processEvents()
-        win.trim.shutdown()
+        win.shutdown()                    # finish background threads before exit
         lines.append(f"ui: {len(win.pages)} pages OK")
         lines.append(f"gpu encoders: {hwaccel.detect()['available'] or 'none'}")
     except Exception as e:

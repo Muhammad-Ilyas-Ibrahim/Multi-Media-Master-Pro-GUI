@@ -75,3 +75,28 @@ def test_main_window_smoke(qapp, ffmpeg):
     w.progress.attention()
     w.trim.shutdown()
     w.close()
+
+
+def test_shutdown_waits_for_background_threads(qapp, ffmpeg, monkeypatch):
+    """Regression: on slow machines (CI, first launch) device listing was still
+    running when the window closed, and Qt aborted the process with
+    'QThread: Destroyed while thread is still running'."""
+    import time
+    from PyQt5.QtCore import QThread
+    from mediamaster.core import capture, config
+    from mediamaster.ui.main_window import MainWindow
+
+    real = capture.list_audio_inputs
+
+    def slow_listing():
+        time.sleep(1.5)
+        return real()
+    monkeypatch.setattr(capture, 'list_audio_inputs', slow_listing)
+    config.save_setting('gpu_prompted', True)
+    w = MainWindow()
+    w.show()
+    qapp.processEvents()                       # starts the (slow) device listing
+    assert any(t.isRunning() for t in w.findChildren(QThread))
+    w.shutdown()
+    assert not any(t.isRunning() for t in w.findChildren(QThread))
+    w.close()

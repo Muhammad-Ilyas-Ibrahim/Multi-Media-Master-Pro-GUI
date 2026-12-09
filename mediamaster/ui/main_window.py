@@ -25,7 +25,7 @@ from PyQt5.QtWidgets import (
     QFrame, QStackedWidget, QComboBox, QButtonGroup, QCheckBox,
     QPlainTextEdit, QMessageBox, QScrollArea, QApplication, QSizePolicy
 )
-from PyQt5.QtCore import Qt, QSize, QTimer
+from PyQt5.QtCore import Qt, QSize, QTimer, QThread
 from PyQt5.QtGui import QIcon
 
 from ..core import capture
@@ -1304,11 +1304,24 @@ class MainWindow(dnd.DropTarget, QMainWindow):
             self.worker.cancel()
             self._set_status("Cancelling…", 'busy')
 
-    def closeEvent(self, event):
+    def shutdown(self):
+        """Stop everything running in the background. Qt aborts the whole
+        process if a QThread object is destroyed while its thread still runs,
+        so every helper thread (device listing, GPU detection, file probes,
+        filmstrips) must be finished before the window goes away."""
         if self.rec_process is not None:
             self._stop_recording(notify=False)
         if self.is_busy():
             self.worker.cancel()
-            self.worker.wait(3000)
+            self.worker.wait(10000)
         self.trim.shutdown()
+        for thread in self.findChildren(QThread):
+            if thread.isRunning():
+                thread.quit()
+                if not thread.wait(20000):          # FFmpeg calls time out well before this
+                    thread.terminate()
+                    thread.wait(2000)
+
+    def closeEvent(self, event):
+        self.shutdown()
         event.accept()
