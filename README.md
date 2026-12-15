@@ -249,10 +249,12 @@ This project is licensed under the **MIT License**.
 
 See the [LICENSE](LICENSE) file for more information.
 
+## Keywords
+
+#MultiMediaMasterPro #MultiMedia-Master-Pro #Multi-Media-Master-Pro #MultimediaSoftware #MultimediaTools #VideoCompressor #VideoConverter #AudioConverter #ScreenRecorder #MediaConverter #VideoCompression #AudioConversion #FFmpeg #PythonApplication #PyQt5 #WindowsSoftware #OpenSourceSoftware #AllInOneMediaTool
+
 ## Contributing
 
 Contributions are welcome! 
-
-The **Audio/Video Trimming** feature is still being improved and contributions related to its functionality, performance and usability are especially appreciated.
 
 Feel free to open an issue or submit a pull request.
